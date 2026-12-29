@@ -19,6 +19,7 @@ The orbit prediction and collision search are written in C++20 with no libraries
 |---|---|
 | SGP4 against the 33 published test satellites (666 states) | within 5 mm |
 | SGP4 against the reference C++ code, for 19,832 real objects up to a week ahead | within 0.004 mm |
+| Close approaches against CelesTrak's [SOCRATES](https://celestrak.org/SOCRATES/) service, which uses the commercial package STK | 27 of 27 found, within 1 m and 1 ms |
 | Close-approach search against brute force | same set of approaches |
 | All pairs of 19,832 objects over 24 hours, 4 cores | 6.3 s |
 | One thread, 30,000 objects, compared with checking every pair | about 60 times faster |

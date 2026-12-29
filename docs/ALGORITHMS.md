@@ -72,7 +72,7 @@ A pass can be seen by eye if the satellite is in sunlight while the ground is da
 |---|---|
 | SGP4 | The 33 official test satellites; the reference C++ code on 19,832 real objects at five times up to a week ahead |
 | WebAssembly build | The same official test data |
-| Close-approach search | Brute force with one-second steps; one-object search against all-pairs search; one window against the same window split between threads |
+| Close-approach search | 27 approaches published by CelesTrak's SOCRATES service; brute force with one-second steps; one-object search against all-pairs search; one window against the same window split between threads |
 | Passes | Elevation computed for every second of a day |
 | Frames and Sun | Worked examples from Vallado's *Fundamentals of Astrodynamics* |
 | Website | Unit tests, and a browser test that searches, selects and replays an approach |

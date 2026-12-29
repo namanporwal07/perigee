@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <numbers>
+#include <sstream>
+#include <string>
 
 #include "perigee/conjunction.hpp"
 #include "perigee/synthetic.hpp"
@@ -71,6 +74,40 @@ TEST_CASE("the grid search finds exactly what brute force finds") {
     };
     each_is_in(expected, actual);
     each_is_in(actual, expected);
+}
+
+TEST_CASE("results agree with CelesTrak's SOCRATES service") {
+    const std::string folder = TEST_DATA_DIR;
+    std::stringstream csv;
+    csv << std::ifstream(folder + "/socrates.csv").rdbuf();
+    const auto elements = parse_catalog(csv.str());
+    const auto catalog = build(elements);
+    const auto index_of = [&](int number) {
+        const auto it = std::find_if(elements.begin(), elements.end(),
+                                     [&](const auto& e) { return e.catalog_number == number; });
+        REQUIRE(it != elements.end());
+        return static_cast<std::uint32_t>(it - elements.begin());
+    };
+
+    std::ifstream expected(folder + "/socrates-expected.txt");
+    int a{}, b{}, compared = 0;
+    std::string time;
+    double miss{}, speed{};
+    while (expected >> a >> b >> time >> miss >> speed) {
+        const UnixTime t = parse_iso8601(time).value();
+        const std::uint32_t first = std::min(index_of(a), index_of(b)), second = std::max(index_of(a), index_of(b));
+        const auto found = screen_all(catalog, {t - 60.0, 120.0}, 5.0);
+        const auto match = std::find_if(found.begin(), found.end(),
+                                        [&](const auto& c) { return c.first == first && c.second == second; });
+        CAPTURE(a);
+        CAPTURE(b);
+        REQUIRE(match != found.end());
+        CHECK(std::abs(match->time - t) < 0.002);
+        CHECK(std::abs(match->miss_km - miss) < 0.001);  // published to the metre
+        CHECK(std::abs(match->relative_speed - speed) < 0.001);
+        ++compared;
+    }
+    CHECK(compared == 27);
 }
 
 TEST_CASE("splitting the window between threads changes nothing") {
