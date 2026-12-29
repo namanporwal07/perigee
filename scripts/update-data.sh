@@ -4,8 +4,8 @@
 #
 # CelesTrak is a free service run by one person. Its rules are to fetch each
 # file at most once per two-hour update, and to stop at the first error, so this
-# makes six requests a run and never retries. If a download fails and SITE_URL is
-# set, the data already on the live site is reused.
+# makes six requests a run and never retries. If SITE_URL is set, the data already
+# on the live site is reused when it is under two hours old or a download fails.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${1:?usage: update-data.sh <output folder> [hours]}"
@@ -37,13 +37,24 @@ fetch_celestrak() {
   printf '{"fetchedAt":"%s","source":"celestrak"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$work/info.json"
 }
 
+live_site_is_fresh() {
+  [[ -n "${SITE_URL:-}" ]] || return 1
+  local fetched
+  fetched="$(curl --fail --silent "$SITE_URL/data/info.json" | sed -n 's/.*"fetchedAt":"\([^"]*\)".*/\1/p')"
+  [[ -n "$fetched" ]] && (($(date +%s) - $(date -d "$fetched" +%s) < 7200))
+}
+
 reuse_live_site() {
   [[ -n "${SITE_URL:-}" ]] || return 1
-  echo "Falling back to the data already on $SITE_URL" >&2
+  echo "Using the data already on $SITE_URL" >&2
   curl --fail --silent --show-error --compressed "$SITE_URL/data/catalog.csv" -o "$work/catalog.csv" &&
     curl --fail --silent --show-error "$SITE_URL/data/info.json" -o "$work/info.json"
 }
 
-fetch_celestrak || reuse_live_site
+if live_site_is_fresh; then
+  reuse_live_site
+else
+  fetch_celestrak || reuse_live_site
+fi
 cp "$work/catalog.csv" "$work/info.json" "$out/"
 "$screener" screen "$out/catalog.csv" --hours "$hours" --json "$out/conjunctions.json"
