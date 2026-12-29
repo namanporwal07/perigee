@@ -27,7 +27,7 @@ constexpr const char* kUsage = R"(perigee - satellite orbit prediction and close
   perigee passes <catalog> --sat ID --lat DEG --lon DEG [--alt M] [--at TIME]
                  [--hours 48] [--min-elevation 10]
   perigee screen <catalog> [--sat ID] [--at TIME] [--hours 24] [--km 5]
-                 [--threads N] [--json FILE] [--top 20]
+                 [--threads N] [--top 20] [--json FILE] [--json-limit 3000]
   perigee bench  [--objects 30000] [--hours 1]
   perigee synth  [--objects 1000]
 
@@ -158,34 +158,29 @@ int passes(const Options& options) {
     return 0;
 }
 
-std::string json_escape(const std::string& text) {
-    std::string out;
-    for (const char c : text) {
-        if (c == '"' || c == '\\') out += '\\';
-        if (static_cast<unsigned char>(c) >= 0x20) out += c;
-    }
-    return out;
-}
-
-void write_json(const std::string& path, const Catalog& catalog, const std::vector<Conjunction>& found,
+/// Writes the closest `limit` approaches for the website to show.
+void write_json(const std::string& path, const Catalog& catalog, std::vector<Conjunction> found, std::size_t limit,
                 TimeWindow window, double threshold, double seconds) {
+    const std::size_t total = found.size();
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.miss_km < b.miss_km; });
+    found.resize(std::min(limit, total));
     std::ofstream file(path);
     if (!file) throw std::runtime_error("cannot write " + path);
     char line[512];
     std::snprintf(line, sizeof line,
                   "{\"start\":\"%s\",\"hours\":%g,\"threshold_km\":%g,\"objects\":%zu,\"compute_seconds\":%.1f,"
+                  "\"total\":%zu,"
                   "\"conjunctions\":[",
                   format_iso8601(window.start).c_str(), window.duration_s / 3600.0, threshold, catalog.elements.size(),
-                  seconds);
+                  seconds, total);
     file << line;
     bool first = true;
     for (const auto& c : found) {
-        const auto& a = catalog.elements[c.first];
-        const auto& b = catalog.elements[c.second];
-        std::snprintf(line, sizeof line, "%s\n{\"a\":%d,\"b\":%d,\"tca\":%.3f,\"km\":%.4f,\"speed\":%.4f,\"together\":%s",
-                      first ? "" : ",", a.catalog_number, b.catalog_number, c.time, c.miss_km, c.relative_speed,
+        std::snprintf(line, sizeof line, "%s\n{\"a\":%d,\"b\":%d,\"tca\":%.3f,\"km\":%.4f,\"speed\":%.4f,\"together\":%s}",
+                      first ? "" : ",", catalog.elements[c.first].catalog_number,
+                      catalog.elements[c.second].catalog_number, c.time, c.miss_km, c.relative_speed,
                       c.co_moving ? "true" : "false");
-        file << line << ",\"names\":[\"" << json_escape(a.name) << "\",\"" << json_escape(b.name) << "\"]}";
+        file << line;
         first = false;
     }
     file << "\n]}\n";
@@ -203,7 +198,10 @@ int screen(const Options& options) {
                      : screen_all_parallel(catalog.satellites, window, threshold,
                                            static_cast<unsigned>(options.number("threads", 0.0)));
     const double seconds = seconds_since(started);
-    if (options.has("json")) write_json(options.text("json"), catalog, found, window, threshold, seconds);
+    if (options.has("json")) {
+        const auto limit = static_cast<std::size_t>(options.number("json-limit", 3000.0));
+        write_json(options.text("json"), catalog, found, limit, window, threshold, seconds);
+    }
 
     const auto together = std::count_if(found.begin(), found.end(), [](const auto& c) { return c.co_moving; });
     std::printf("%zu objects, %.0f hours from %s, screened in %.2f s\n", catalog.elements.size(),

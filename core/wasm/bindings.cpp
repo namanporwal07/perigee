@@ -73,8 +73,8 @@ public:
     }
 
     /// Position and velocity of every object: x y z vx vy vz, in TEME km and
-    /// km/s, NaN where the model fails. The result is a view of memory that the
-    /// next call overwrites.
+    /// km/s, all zero where the model fails. The result is a view of memory that
+    /// the next call overwrites.
     val propagate(double t) {
         float* out = states_.data();
         for (const auto& satellite : satellites_) {
@@ -84,7 +84,7 @@ public:
                     *out++ = static_cast<float>(x);
                 }
             } else {
-                out = std::fill_n(out, 6, std::numeric_limits<float>::quiet_NaN());
+                out = std::fill_n(out, 6, 0.0F);
             }
         }
         return val(typed_memory_view(states_.size(), states_.data()));

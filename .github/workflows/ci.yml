@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  EMSDK_VERSION: 7.0.5
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: release
+            flags: -DCMAKE_BUILD_TYPE=Release
+          - name: sanitizers
+            flags: -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPERIGEE_SANITIZE=ON
+    name: engine (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S core -B build ${{ matrix.flags }}
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
+
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build the engine
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          npm install --global typescript@5.9
+          scripts/build-wasm.sh
+          cmake -S core -B build && cmake --build build --target perigee --parallel
+          scripts/synthetic-data.sh web/public/data
+      - working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run smoke
