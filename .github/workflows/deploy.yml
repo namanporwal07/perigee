@@ -56,6 +56,10 @@ jobs:
           npm run build
       - uses: actions/upload-pages-artifact@v5
         with:
+          # Named by attempt, because a re-run keeps the earlier upload.
+          name: github-pages-${{ github.run_attempt }}
           path: web/dist
       - id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
