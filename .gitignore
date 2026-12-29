@@ -1,0 +1,6 @@
+build*/
+node_modules/
+dist/
+web/src/wasm/
+web/public/data/
+.DS_Store
