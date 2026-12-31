@@ -1,5 +1,5 @@
-import type { Conjunction } from './engine';
-import type { ScreeningReply, ScreeningRequest, ScreeningTask } from './screening.worker';
+import type { BreakupPlan, Conjunction } from './engine';
+import type { ScreeningReply, ScreeningRequest, Task } from './screening.worker';
 
 const HOUR = 3600;
 
@@ -10,7 +10,10 @@ export interface TaskWorker {
 }
 
 export interface ScreeningOptions {
+  /** Checks one object against the rest, instead of every pair. */
   primary?: number;
+  /** Checks simulated debris against the catalogue. */
+  debris?: boolean;
   start: number;
   hours: number;
   km: number;
@@ -18,10 +21,12 @@ export interface ScreeningOptions {
   signal?: AbortSignal;
 }
 
+type Answer = Exclude<ScreeningReply, { error: string }>;
+
 interface QueuedTask {
-  task: ScreeningTask;
+  task: Task;
   signal: AbortSignal | undefined;
-  resolve: (found: Conjunction[]) => void;
+  resolve: (answer: Answer) => void;
   reject: (reason: unknown) => void;
 }
 
@@ -35,7 +40,7 @@ export class ScreeningPool {
   private readonly queue: QueuedTask[] = [];
   private idle: TaskWorker[];
 
-  constructor(catalog: string, workers: TaskWorker[]) {
+  constructor(catalog: string, private readonly workers: readonly TaskWorker[]) {
     this.idle = [...workers];
     for (const worker of workers) worker.postMessage({ catalog });
   }
@@ -50,7 +55,19 @@ export class ScreeningPool {
     return new ScreeningPool(catalog, workers);
   }
 
-  async screen({ primary, start, hours, km, onProgress, signal }: ScreeningOptions): Promise<Conjunction[]> {
+  /** Gives every worker the same debris, or takes it away again. */
+  setBreakup(plan: BreakupPlan | null): void {
+    // A busy worker gets to this after its current task.
+    for (const worker of this.workers) worker.postMessage({ breakup: plan });
+  }
+
+  /** Years until each piece of debris comes down. */
+  async lifetimes(maxYears: number, signal?: AbortSignal): Promise<number[]> {
+    const answer = await this.enqueue({ lifetimes: maxYears }, signal);
+    return 'years' in answer ? answer.years : [];
+  }
+
+  async screen({ primary, debris, start, hours, km, onProgress, signal }: ScreeningOptions): Promise<Conjunction[]> {
     const total = hours * HOUR;
     const slice = primary === undefined ? HOUR / 4 : 6 * HOUR;
     const count = Math.ceil(total / slice);
@@ -59,15 +76,16 @@ export class ScreeningPool {
       Array.from({ length: count }, async (_, i) => {
         const offset = i * slice;
         const seconds = Math.min(slice, total - offset);
-        const found = await this.enqueue({ primary: primary ?? null, start: start + offset, seconds, km }, signal);
+        const what = debris ? 'debris' : (primary ?? 'everything');
+        const answer = await this.enqueue({ primary: what, start: start + offset, seconds, km }, signal);
         onProgress?.(++done / count);
-        return found;
+        return 'found' in answer ? answer.found : [];
       }),
     );
     return mergeWindows(parts.flat());
   }
 
-  private enqueue(task: ScreeningTask, signal: AbortSignal | undefined): Promise<Conjunction[]> {
+  private enqueue(task: Task, signal: AbortSignal | undefined): Promise<Answer> {
     return new Promise((resolve, reject) => {
       this.queue.push({ task, signal, resolve, reject });
       this.dispatch();
@@ -88,7 +106,7 @@ export class ScreeningPool {
       worker.onmessage = ({ data }) => {
         this.idle.push(worker);
         if ('error' in data) reject(new Error(data.error));
-        else resolve(data.found);
+        else resolve(data);
         this.dispatch();
       };
       worker.postMessage(task);

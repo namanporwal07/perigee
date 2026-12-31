@@ -6,15 +6,16 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import type { Engine, Site } from '../engine/engine';
+import type { BreakupPlan, Engine, Site } from '../engine/engine';
 import { Earth } from './earth';
 import type { Keyframes } from './keyframes';
-import { SatelliteCloud } from './satellites';
+import { type DrawnBreakup, SatelliteCloud } from './satellites';
 
 export const EARTH_RADIUS_KM = 6378.137;
 const HOME_DISTANCE = 3.6;
 const NORTH = new Vector3(0, 1, 0);
 const ENCOUNTER_DISTANCE = 0.05;
+const BREAKUP_DISTANCE = 0.45;
 const FOOTPRINT_POINTS = 128;
 
 export interface ScreenPoint {
@@ -106,12 +107,19 @@ export class GlobeScene {
     this.refreshOrbits(time);
     this.updateFootprint();
     this.moveCamera();
+    this.sitePin.visible = !this.isFollowing; // enormous from close by
     this.renderer.render(this.scene, this.camera);
   }
 
   /** Whether the keyframes on screen cover this time. */
   hasDrawn(time: number): boolean {
     return this.cloud.covers(time);
+  }
+
+  /** Adds a simulated break-up, or takes it away. */
+  setBreakup(plan: BreakupPlan | null, drawn?: DrawnBreakup): void {
+    this.keyframes.setBreakup(plan);
+    this.cloud.setBreakup(drawn);
   }
 
   /** Draws the orbits of these objects, and the footprint if there is only one. */
@@ -149,10 +157,21 @@ export class GlobeScene {
     const target = this.scenePosition(index, new Vector3());
     const partner = this.scenePosition(other, new Vector3());
     if (!target || !partner) return;
+    this.lookFromSide(index, target, partner.sub(target), 0.35, ENCOUNTER_DISTANCE);
+  }
+
+  /** Follows an object from far enough away to see debris spread out from it. */
+  followBreakup(index: number): void {
+    const target = this.scenePosition(index, new Vector3());
+    if (target) this.lookFromSide(index, target, NORTH, 0.5, BREAKUP_DISTANCE);
+  }
+
+  /** Looks at right angles to `along`, with the Earth below and a bit behind. */
+  private lookFromSide(index: number, target: Vector3, along: Vector3, height: number, distance: number): void {
     const up = target.clone().normalize();
-    const side = up.clone().cross(partner.sub(target));
-    if (side.lengthSq() < 1e-12) side.set(1, 0, 0); // together, or directly above
-    this.lookFrom(index, target, side.normalize().addScaledVector(up, 0.35), ENCOUNTER_DISTANCE);
+    const side = up.clone().cross(along);
+    if (side.lengthSq() < 1e-12) side.set(1, 0, 0); // directly above
+    this.lookFrom(index, target, side.normalize().addScaledVector(up, height), distance);
   }
 
   /** Goes back to looking at the whole Earth. */
@@ -228,7 +247,7 @@ export class GlobeScene {
   pick(x: number, y: number, radius: number): number | undefined {
     let best: number | undefined;
     let bestDistance = radius;
-    for (let i = 0; i < this.engine.size; i++) {
+    for (let i = 0; i < this.cloud.size; i++) {
       if (!this.cloud.isShown(i)) continue;
       const p = this.project(i);
       if (!p?.visible) continue;
@@ -300,7 +319,7 @@ export class GlobeScene {
   /** The circle on the ground from which the object is above the horizon. */
   private updateFootprint(): void {
     const index = this.orbits.length === 1 ? this.orbits[0].index : undefined;
-    this.footprint.visible = index !== undefined && this.cloud.positionOf(index, this.scratch);
+    this.footprint.visible = index !== undefined && this.cloud.isShown(index) && this.cloud.positionOf(index, this.scratch);
     if (!this.footprint.visible) return;
     const radius = this.scratch.length();
     const up = this.scratch.divideScalar(radius);

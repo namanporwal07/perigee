@@ -12,6 +12,8 @@ export interface PublishedConjunctions {
   threshold_km: number;
   objects: number;
   compute_seconds: number;
+  /** Approaches found, of which only the closest are listed. */
+  total: number;
   conjunctions: { a: number; b: number; tca: number; km: number; speed: number; together: boolean }[];
 }
 

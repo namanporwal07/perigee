@@ -1,8 +1,10 @@
-import { Engine } from './engine';
+import { type BreakupPlan, Engine } from './engine';
 
-export type PropagationRequest = { catalog: string } | { time: number };
+/** `version` goes up with every change of debris, to tell old replies apart. */
+export type PropagationRequest = { catalog: string } | { breakup: BreakupPlan | null } | { time: number; version: number };
 export interface PropagationResult {
   time: number;
+  version: number;
   states: Float32Array<ArrayBuffer>;
 }
 
@@ -14,7 +16,13 @@ self.onmessage = async ({ data }: MessageEvent<PropagationRequest>) => {
     return;
   }
   if (!engine) return;
-  const states = (await engine).propagate(data.time);
-  const result: PropagationResult = { time: data.time, states };
+  const e = await engine;
+  if ('breakup' in data) {
+    if (data.breakup) e.breakUp(data.breakup);
+    else e.clearBreakup();
+    return;
+  }
+  const states = e.propagate(data.time);
+  const result: PropagationResult = { ...data, states };
   self.postMessage(result, { transfer: [states.buffer] });
 };

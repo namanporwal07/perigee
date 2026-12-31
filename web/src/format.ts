@@ -55,3 +55,24 @@ export function latLon(latitude: number, longitude: number): string {
   const ew = longitude >= 0 ? 'E' : 'W';
   return `${Math.abs(latitude).toFixed(2)}° ${ns}, ${Math.abs(longitude).toFixed(2)}° ${ew}`;
 }
+
+export function size(metres: number): string {
+  return metres < 1 ? `${Math.round(metres * 100)} cm` : `${metres.toFixed(1)} m`;
+}
+
+export function mass(kg: number): string {
+  if (kg < 1) return `${Math.max(1, Math.round(kg * 1000))} g`;
+  return kg < 10 ? `${kg.toFixed(1)} kg` : `${Math.round(kg).toLocaleString('en-GB')} kg`;
+}
+
+/** Never rounds a few survivors down to "0%". */
+export function percent(share: number): string {
+  if (share > 0 && share < 0.01) return 'under 1%';
+  if (share < 1 && share > 0.99) return 'over 99%';
+  return `${Math.round(share * 100)}%`;
+}
+
+/** Two significant digits, for estimates: 243,447 becomes "240,000". */
+export function about(value: number): string {
+  return Number(value.toPrecision(2)).toLocaleString('en-GB');
+}

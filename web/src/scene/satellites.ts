@@ -15,6 +15,11 @@ const vertexShader = /* glsl */ `
   attribute vec3 endVelocity;
   attribute vec3 tint;
   attribute float shown;
+  // 1 for debris, which exists only after a break-up. -1 for a satellite that
+  // it destroyed, which exists only before. 0 for everything else.
+  attribute float fate;
+  uniform bool brokenUp;
+  uniform float backgroundLight;
   uniform vec4 weights;
   uniform vec3 sun;
   uniform float pixelRatio;
@@ -25,7 +30,8 @@ const vertexShader = /* glsl */ `
   void main() {
     // The engine reports zero for objects whose orbit it cannot predict.
     bool known = dot(position, position) > 1.0 && dot(endPosition, endPosition) > 1.0;
-    if (!known || shown < 0.5) {
+    bool exists = fate == 0.0 || (fate > 0.0) == brokenUp;
+    if (!known || !exists || shown < 0.5) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       gl_PointSize = 0.0;
       return;
@@ -36,7 +42,7 @@ const vertexShader = /* glsl */ `
     float along = dot(r, sun);
     float across = length(r - sun * along);
     float lit = along < 0.0 ? smoothstep(EARTH_RADIUS - 60.0, EARTH_RADIUS + 60.0, across) : 1.0;
-    vColor = tint * mix(0.5, 1.0, lit);
+    vColor = tint * mix(0.5, 1.0, lit) * (fate == 0.0 ? backgroundLight : 1.0);
 
     vec4 view = modelViewMatrix * vec4(r, 1.0);
     gl_Position = projectionMatrix * view;
@@ -55,36 +61,54 @@ const fragmentShader = /* glsl */ `
   }
 `;
 
+/** The most debris that can be drawn, which is also the engine's limit. */
+const MAX_DEBRIS = 5000;
+const DIMMED = 0.45;
+
+export interface DrawnBreakup {
+  time: number;
+  destroyed: readonly number[];
+  pieces: number;
+  colorOf: (piece: number) => string;
+}
+
 interface Slot {
   time: number;
   buffer: InterleavedBuffer;
 }
 
-/** Every satellite, drawn as one set of points in TEME kilometres. */
+/** Every satellite, and any simulated debris, drawn as one set of points in TEME kilometres. */
 export class SatelliteCloud {
   readonly points: Points<BufferGeometry, ShaderMaterial>;
   private start: Slot;
   private end: Slot;
   private weights: Weights = [1, 0, 0, 0];
+  private readonly tint: BufferAttribute;
   private readonly shown: BufferAttribute;
+  private readonly fate: BufferAttribute;
+  private breakupTime = Infinity;
+  private pieces = 0;
 
-  constructor(private readonly count: number, colorOf: (index: number) => string) {
+  constructor(private readonly catalogSize: number, colorOf: (index: number) => string) {
+    const capacity = catalogSize + MAX_DEBRIS;
     const slot = (): Slot => {
-      const buffer = new InterleavedBuffer(new Float32Array(count * STRIDE), STRIDE);
+      const buffer = new InterleavedBuffer(new Float32Array(capacity * STRIDE), STRIDE);
       buffer.setUsage(DynamicDrawUsage);
       return { time: NaN, buffer };
     };
     this.start = slot();
     this.end = slot();
 
-    const tint = new Float32Array(count * 3);
-    const color = new Color();
-    for (let i = 0; i < count; i++) color.set(colorOf(i)).toArray(tint, i * 3);
-    this.shown = new BufferAttribute(new Float32Array(count).fill(1), 1);
+    this.tint = new BufferAttribute(new Float32Array(capacity * 3), 3);
+    this.shown = new BufferAttribute(new Float32Array(capacity).fill(1), 1);
+    this.fate = new BufferAttribute(new Float32Array(capacity), 1);
+    this.paint(0, catalogSize, colorOf);
 
     const geometry = new BufferGeometry();
-    geometry.setAttribute('tint', new BufferAttribute(tint, 3));
+    geometry.setAttribute('tint', this.tint);
     geometry.setAttribute('shown', this.shown);
+    geometry.setAttribute('fate', this.fate);
+    geometry.setDrawRange(0, catalogSize);
     const material = new ShaderMaterial({
       vertexShader,
       fragmentShader,
@@ -94,11 +118,43 @@ export class SatelliteCloud {
         weights: { value: this.weights },
         sun: { value: new Vector3(1, 0, 0) },
         pixelRatio: { value: 1 },
+        brokenUp: { value: false },
+        backgroundLight: { value: 1 },
       },
     });
     this.points = new Points(geometry, material);
     this.points.frustumCulled = false; // positions are only known to the shader
     this.bindSlots();
+  }
+
+  /** How many points there are, debris included. */
+  get size(): number {
+    return this.catalogSize + this.pieces;
+  }
+
+  /** Shows a break-up, or goes back to the real satellites only. */
+  setBreakup(breakup: DrawnBreakup | undefined): void {
+    this.breakupTime = breakup?.time ?? Infinity;
+    this.pieces = Math.min(MAX_DEBRIS, breakup?.pieces ?? 0);
+    this.fate.array.fill(0);
+    for (const i of breakup?.destroyed ?? []) this.fate.setX(i, -1);
+    for (let i = this.catalogSize; i < this.size; i++) this.fate.setX(i, 1);
+    this.fate.needsUpdate = true;
+    if (breakup) this.paint(this.catalogSize, this.size, (i) => breakup.colorOf(i - this.catalogSize));
+    this.points.geometry.setDrawRange(0, this.size);
+    this.points.material.uniforms.backgroundLight.value = breakup ? DIMMED : 1;
+    // The keyframes held now have the wrong debris in them.
+    for (const slot of [this.start, this.end]) {
+      slot.time = NaN;
+      slot.buffer.array.fill(0, this.catalogSize * STRIDE);
+      slot.buffer.needsUpdate = true;
+    }
+  }
+
+  private paint(from: number, to: number, colorOf: (index: number) => string): void {
+    const color = new Color();
+    for (let i = from; i < to; i++) color.set(colorOf(i)).toArray(this.tint.array, i * 3);
+    this.tint.needsUpdate = true;
   }
 
   setKeyframes({ start, end }: KeyframePair): void {
@@ -115,6 +171,7 @@ export class SatelliteCloud {
   }
 
   setTime(time: number): void {
+    this.points.material.uniforms.brokenUp.value = time >= this.breakupTime;
     const spacing = this.end.time - this.start.time;
     if (!(spacing > 0)) return;
     // While new keyframes are on their way, hold still at the edge of the old
@@ -137,12 +194,14 @@ export class SatelliteCloud {
   }
 
   setShown(isShown: (index: number) => boolean): void {
-    for (let i = 0; i < this.count; i++) this.shown.setX(i, isShown(i) ? 1 : 0);
+    for (let i = 0; i < this.catalogSize; i++) this.shown.setX(i, isShown(i) ? 1 : 0);
     this.shown.needsUpdate = true;
   }
 
   isShown(index: number): boolean {
-    return this.shown.getX(index) > 0.5;
+    const fate = this.fate.getX(index);
+    const exists = fate === 0 || fate > 0 === this.points.material.uniforms.brokenUp.value;
+    return exists && this.shown.getX(index) > 0.5;
   }
 
   /** Where an object is drawn now, in TEME km. False if it is not known. */

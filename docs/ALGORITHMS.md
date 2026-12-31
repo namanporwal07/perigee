@@ -66,6 +66,45 @@ Elevation above the horizon is sampled every 45 s. Around each local maximum, Br
 
 A pass can be seen by eye if the satellite is in sunlight while the ground is dark. The Sun's position comes from the Astronomical Almanac's short formula, and the satellite is in shadow when the Earth's disc covers the Sun's.
 
+## 6. Breaking a satellite up
+
+The simulator answers three questions: what pieces come out, where they go, and how long they stay up.
+
+**What comes out** (`breakup.cpp`). NASA's Standard Breakup Model is a set of distributions fitted to satellites blown up on the ground and to real break-ups. The number of pieces larger than `L` metres is
+
+$$N_{\text{explosion}} = 6\,L^{-1.6} \qquad N_{\text{collision}} = 0.1\,M^{0.75}\,L^{-1.71}$$
+
+A collision destroys both objects if it carries over 40 J per gram of the larger one, and then `M` is their total mass in kg. Below that, the larger one is left with a hole. At 10 km/s, 0.8 kg is enough to destroy a one-tonne satellite.
+
+Each piece gets a size from that power law, then a ratio of area to mass, which is drawn from a mix of two bell curves: one for dense metal and one for light panels. The ratio decides its mass, how hard it is thrown (light pieces go faster), and later how strongly the air slows it. The direction is random. If the pieces together weigh more than the satellite did, some of the largest are dropped.
+
+**Where they go** (`orbit_fit.cpp`). Every piece starts at the satellite's position with its velocity plus a kick. To track it with SGP4 like everything else, it needs mean elements, and SGP4 only works in the other direction. So the program guesses, runs SGP4, and moves the guess by the difference:
+
+$$x_{n+1} = x_n + \left(x_{\text{wanted}} - \text{SGP4}(x_n)\right)$$
+
+This usually settles within 0.1 m. It uses equinoctial elements, because the usual ones include "the angle to the lowest point", which means nothing on a circular orbit and would make the guesses jump about.
+
+The debris is then checked against the catalogue with the search from section 3. Only pairs of one piece and one satellite are compared, so the dense cloud just after the break-up costs nothing extra.
+
+**How long they stay up** (`drag.cpp`). SGP4 is only meant for days or weeks. For years, the program adds up the drag over one whole orbit (King-Hele's method), which gives how fast the orbit shrinks, and takes steps of up to three months. The density of the air comes from a table made with the NRLMSISE-00 model. It depends heavily on the Sun: at 500 km the air is 18 times denser at the peak of the 11-year solar cycle than at the bottom, so the simulation follows the real and predicted cycle. That is what makes the curve come down in steps.
+
+### Against real break-ups
+
+Share of the pieces still in orbit, simulated and counted from the public catalogue:
+
+| Break-up | Height | 2015 | 2020 | 2025 | 2027 |
+|---|---|---|---|---|---|
+| Fengyun-1C, 2007 | 855 km | 83% (real 86%) | 82% (81%) | 75% (69%) | 72% (65%) |
+| Cosmos 1408, Nov 2021 | 478 km | | | 3% (1%) | |
+| Cosmos 2251, 2009 | 788 km | 78% (72%) | 75% (64%) | 64% (44%) | 59% (35%) |
+| Iridium 33, 2009, with 3 times the area | 778 km | 62% (64%) | 54% (53%) | 35% (23%) | 30% (18%) |
+
+Cosmos 1408 was low enough for most of its debris to come down quickly: 23% (21%) was left at the start of 2023 and 7% (4%) a year later.
+
+Iridium satellites were built from light composites, and NASA [measured](https://ntrs.nasa.gov/api/citations/20100035122/downloads/20100035122.pdf) about three times the model's area for each kilogram of their debris. The row above includes that. The website does not know what a satellite is made of, so for Iridium 33 it would predict that the debris stays up far too long.
+
+Cosmos 2251 is a real disagreement. NASA found that its debris matches the break-up model, so the drag is the likelier cause, but I have not found out why. Nothing was tuned to improve these numbers.
+
 ## How it was checked
 
 | Part | Compared with |
@@ -75,6 +114,10 @@ A pass can be seen by eye if the satellite is in sunlight while the ground is da
 | Close-approach search | 27 approaches published by CelesTrak's SOCRATES service; brute force with one-second steps; one-object search against all-pairs search; one window against the same window split between threads |
 | Passes | Elevation computed for every second of a day |
 | Frames and Sun | Worked examples from Vallado's *Fundamentals of Astrodynamics* |
-| Website | Unit tests, and a browser test that searches, selects and replays an approach |
+| Break-up model | The published formulas, and the averages of the published distributions |
+| Orbits of debris | Runge-Kutta integration of gravity with the Earth's bulge |
+| Debris search | The all-pairs search, keeping only pairs with one object from each group |
+| Decay | The four real break-ups above |
+| Website | Unit tests, and a browser test that searches, replays an approach, and breaks up a satellite |
 
 CI also runs the C++ tests with the address and undefined-behaviour sanitizers.

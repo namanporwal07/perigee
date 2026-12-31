@@ -1,6 +1,6 @@
 # Perigee
 
-Every tracked satellite on a live 3D globe, with a search for the ones about to pass close to each other.
+Every tracked satellite on a live 3D globe, with a search for the ones about to pass close to each other, and a simulator for what happens if one breaks up.
 
 **[Open the live site](https://namanporwal07.github.io/perigee/)** · [How it works](docs/ALGORITHMS.md)
 
@@ -9,9 +9,12 @@ Every tracked satellite on a live 3D globe, with a search for the ones about to 
 - **Tracks about 20,000 objects**: working satellites, rocket bodies and debris, from [CelesTrak](https://celestrak.org) data refreshed three times a day.
 - **Finds close approaches** by checking all 197 million pairs over the next two days, and replays each one in 3D.
 - **Watches satellites you pick**, and warns when anything will come within 1 to 10 km of them in the next three days.
+- **Breaks satellites up**, using NASA's standard break-up model. It tracks up to 5,000 pieces of debris, finds the satellites they threaten, and estimates how long they stay in orbit.
 - **Predicts passes** over your location, and says which ones you could see by eye.
 
-The orbit prediction and collision search are written in C++20 with no libraries. The same code is a command line tool, and runs in the browser as WebAssembly. There is no server: the site is static files on GitHub Pages.
+![The debris of a 9-tonne rocket stage a few minutes after it was hit](docs/breakup.jpg)
+
+The orbit prediction, collision search and break-up simulation are written in C++20 with no libraries. The same code is a command line tool, and runs in the browser as WebAssembly. There is no server: the site is static files on GitHub Pages.
 
 ## Results
 
@@ -21,6 +24,9 @@ The orbit prediction and collision search are written in C++20 with no libraries
 | SGP4 against the reference C++ code, for 19,832 real objects up to a week ahead | within 0.004 mm |
 | Close approaches against CelesTrak's [SOCRATES](https://celestrak.org/SOCRATES/) service, which uses the commercial package STK | 27 of 27 found, within 1 m and 1 ms |
 | Close-approach search against brute force | same set of approaches |
+| Simulated debris against direct integration of the laws of motion, after one orbit | typically 0.4 km apart, 2.4 km at worst |
+| Share of debris still in orbit, against two real break-ups (Fengyun-1C and Cosmos 1408) | within 9 percentage points in every year checked |
+| The same for two others (Iridium 33 and Cosmos 2251) | the real debris came down faster ([details](docs/ALGORITHMS.md#6-breaking-a-satellite-up)) |
 | All pairs of 19,832 objects over 24 hours, 4 cores | 6.3 s |
 | One thread, 30,000 objects, compared with checking every pair | about 60 times faster |
 
@@ -68,6 +74,7 @@ cd web && npm ci && npm run dev
 perigee passes catalog.csv --sat 25544 --lat 51.5 --lon -0.17      # ISS over London
 perigee screen catalog.csv --sat 20580 --hours 72 --km 2           # near misses with Hubble
 perigee screen catalog.csv --hours 24                              # everything against everything
+perigee breakup catalog.csv --sat 22566 --mass 9000 --junk 20      # hit a rocket stage with 20 kg of junk
 perigee bench
 ```
 
@@ -75,7 +82,7 @@ perigee bench
 
 | Folder | Contents |
 |---|---|
-| `core/src` | SGP4, reference frames, pass prediction, close-approach search (C++) |
+| `core/src` | SGP4, reference frames, pass prediction, close-approach search, break-up model (C++) |
 | `core/tests` | Published test vectors, and brute-force versions to compare against |
 | `core/wasm`, `core/cli` | The two front ends to the engine |
 | `web/src/engine` | Typed wrapper and Web Workers |
@@ -86,8 +93,9 @@ perigee bench
 
 - Public orbit data comes without error estimates, so real collision warnings cannot be made from it. The "at most" chance shown is the worst case over all possible errors.
 - Satellites that manoeuvre will not be where the data says until it is next updated. Operators of the big constellations dodge constantly, so many predicted approaches never happen.
+- A simulated break-up is one random draw. The totals mean something, but no single near miss does, and the masses are guesses unless you type them in.
 - Only debris from four large break-ups is included, not all of the roughly 30,000 tracked objects.
 
 ## Credits
 
-Orbit data from [CelesTrak](https://celestrak.org), by T.S. Kelso. SGP4 follows [Vallado, Crawford, Hujsak and Kelso (2006)](https://celestrak.org/publications/AIAA/2006-6753/), and was checked against the MIT-licensed [`sgp4`](https://pypi.org/project/sgp4/) package. Earth images from NASA Visible Earth. Built with Claude Code.
+Orbit data from [CelesTrak](https://celestrak.org), by T.S. Kelso. SGP4 follows [Vallado, Crawford, Hujsak and Kelso (2006)](https://celestrak.org/publications/AIAA/2006-6753/), and was checked against the MIT-licensed [`sgp4`](https://pypi.org/project/sgp4/) package. The break-up model is from [Johnson et al. (2001)](https://doi.org/10.1016/S0273-1177%2801%2900423-9). Earth images from NASA Visible Earth. Built with Claude Code.

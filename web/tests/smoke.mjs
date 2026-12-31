@@ -48,10 +48,50 @@ try {
   await shared.goto(link);
   await shared.locator('text=Watch it happen').waitFor({ timeout: 60_000 });
 
-  // Nothing sticks out sideways on a phone.
+  // Break up a satellite: debris appears, and the results arrive.
+  await page.goto(server.resolvedUrls.local[0]);
+  await page.locator('#loading').waitFor({ state: 'hidden', timeout: 60_000 });
+  await page.keyboard.press('/');
+  await page.keyboard.type('5');
+  await page.keyboard.press('Enter');
+  await page.click('text=Break it up');
+  assert.match(page.url(), /#breakup=\d+&cause=junk/);
+  await page.locator('#simulation:not([hidden])').waitFor();
+  await page.locator('text=/^Broke up/').waitFor({ timeout: 30_000 });
+  await page.locator('text=/In the first 24 hours|Nothing passes/').waitFor({ timeout: 90_000 });
+  await page.locator('text=/after 25 years/').waitFor({ timeout: 60_000 });
+
+  // A dot in the chart opens that piece, and its panel leads back.
+  const chart = page.locator('.pickable');
+  await chart.scrollIntoViewIfNeeded();
+  const dot = await chart.locator('.dots').first().evaluate((path) => {
+    const [x, y] = path.getAttribute('d').slice(1).split('h')[0].split(',').map(Number);
+    const p = new DOMPoint(x, y).matrixTransform(path.getScreenCTM());
+    return { x: p.x, y: p.y };
+  });
+  await page.mouse.move(dot.x, dot.y);
+  await page.mouse.click(dot.x, dot.y);
+  await page.locator('h2:has-text("Piece of")').waitFor();
+  await page.click('text=Back >> nth=0');
+
+  // Changing it to an explosion runs it again, and ending it restores the page.
+  await page.selectOption('#cause', 'explosion');
+  await page.click('text=Run again');
+  await page.locator('h2:has-text("explodes")').waitFor();
+  assert.match(page.url(), /cause=explosion/);
+  const simulated = page.url();
+  await page.click('#simulation-end');
+  await page.locator('#simulation').waitFor({ state: 'hidden' });
+  assert.ok(!page.url().includes('#'));
+
+  // The link repeats the simulation, and nothing sticks out sideways on a phone.
   const phone = await browser.newPage({ viewport: { width: 360, height: 740 } });
-  await phone.goto(server.resolvedUrls.local[0]);
+  phone.on('pageerror', (error) => errors.push(error.message));
+  await phone.goto(simulated);
   await phone.locator('#loading').waitFor({ state: 'hidden', timeout: 60_000 });
+  await phone.locator('h2:has-text("explodes")').waitFor();
+  assert.ok((await phone.evaluate(() => document.documentElement.scrollWidth)) <= 360);
+  await phone.click('#simulation-end');
   assert.ok((await phone.evaluate(() => document.documentElement.scrollWidth)) <= 360);
 
   assert.deepEqual(errors, []);

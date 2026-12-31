@@ -1,3 +1,4 @@
+import type { BreakupPlan } from '../engine/engine';
 import type { PropagationRequest, PropagationResult } from '../engine/propagation.worker';
 
 export interface KeyframePair {
@@ -26,13 +27,23 @@ export class Keyframes {
   private readonly ready = new Map<number, PropagationResult>();
   private readonly pending = new Set<number>();
   private wanted: number[] = [];
+  private version = 0;
 
   constructor(private readonly worker: StateWorker, catalog: string) {
     this.send({ catalog });
     worker.onmessage = ({ data }: MessageEvent<PropagationResult>) => {
+      if (data.version !== this.version) return; // from before the debris changed
       this.pending.delete(data.time);
       if (this.wanted.includes(data.time)) this.ready.set(data.time, data);
     };
+  }
+
+  /** Adds the debris of a break-up to every keyframe from now on. */
+  setBreakup(plan: BreakupPlan | null): void {
+    this.version++;
+    this.ready.clear();
+    this.pending.clear();
+    this.send({ breakup: plan });
   }
 
   /** The pair around `time`, or undefined while it is being computed. */
@@ -44,7 +55,7 @@ export class Keyframes {
     for (const t of this.wanted) {
       if (this.ready.has(t) || this.pending.has(t)) continue;
       this.pending.add(t);
-      this.send({ time: t });
+      this.send({ time: t, version: this.version });
     }
     const start = this.ready.get(first);
     const end = this.ready.get(first + spacing);

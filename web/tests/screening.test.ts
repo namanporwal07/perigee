@@ -13,7 +13,7 @@ function fakeWorker(log: ScreeningTask[], answer: (task: ScreeningTask) => Conju
   const worker: TaskWorker = {
     onmessage: null,
     postMessage(message) {
-      if ('catalog' in message) return;
+      if (!('primary' in message)) return;
       log.push(message);
       queueMicrotask(() => worker.onmessage?.({ data: { found: answer(message) } } as MessageEvent));
     },

@@ -45,14 +45,14 @@ describe('Keyframes', () => {
         if ('time' in m) asked.push(m.time);
       },
     };
-    const reply = (time: number) =>
-      worker.onmessage!.call({} as Worker, { data: { time, states: new Float32Array(6) } } as MessageEvent);
+    const reply = (time: number, version = 0) =>
+      worker.onmessage!.call({} as Worker, { data: { time, version, states: new Float32Array(6) } } as MessageEvent);
     const frames = new Keyframes(worker as unknown as Worker, '');
 
     expect(frames.around(130, 1)).toBeUndefined();
     expect(frames.around(131, 1)).toBeUndefined();
     expect(asked).toEqual([120, 180, 240]);
-    [120, 180, 240].forEach(reply);
+    [120, 180, 240].forEach((t) => reply(t));
     expect(frames.around(130, 1)).toMatchObject({ start: { time: 120 }, end: { time: 180 } });
     // The next minute is already there, so nothing waits.
     expect(frames.around(181, 1)).toMatchObject({ start: { time: 180 }, end: { time: 240 } });
@@ -61,6 +61,16 @@ describe('Keyframes', () => {
     frames.around(9000, 1);
     reply(300);
     expect(frames.around(301, 1)).toBeUndefined();
+
+    // Adding debris makes everything out of date, including replies on their way.
+    frames.setBreakup(null);
+    asked.length = 0;
+    expect(frames.around(301, 1)).toBeUndefined();
+    expect(asked).toEqual([300, 360, 420]);
+    [300, 360].forEach((t) => reply(t, 0));
+    expect(frames.around(301, 1)).toBeUndefined();
+    [300, 360].forEach((t) => reply(t, 1));
+    expect(frames.around(301, 1)).toBeDefined();
   });
 
   it('spreads keyframes out when time runs fast', () => {

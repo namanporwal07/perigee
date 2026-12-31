@@ -67,6 +67,12 @@ input::placeholder { color: var(--soft); font-size: 15px; }
   position: absolute; top: 0; left: 0; padding: 4px 8px;
   background: var(--panel); border-radius: 4px; pointer-events: none; white-space: nowrap; font-size: 14px;
 }
+#simulation {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px);
+  display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 14px;
+  background: var(--panel); border: 1px solid var(--accent); border-radius: 8px;
+}
+#simulation span { font-variant-numeric: tabular-nums; margin-right: 6px; white-space: nowrap; }
 #zoom { position: absolute; right: 12px; bottom: 12px; display: grid; gap: 6px; }
 #zoom button { width: 40px; height: 40px; padding: 0; font-size: 20px; }
 #loading {
@@ -81,6 +87,7 @@ aside { background: var(--panel); overflow-y: auto; padding: var(--gutter); disp
 h1 { font-size: 30px; line-height: 1.1; font-weight: 600; letter-spacing: -0.01em; }
 h2 { font-size: 21px; line-height: 1.2; font-weight: 600; overflow-wrap: anywhere; }
 h3 { font-size: 15px; font-weight: 600; }
+h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .note, #summary { color: var(--soft); font-size: 14px; }
 #summary { margin-top: 6px; }
 section, .stack { display: flex; flex-direction: column; gap: 12px; }
@@ -125,8 +132,9 @@ legend { padding: 0 0 4px; font-weight: 600; }
 progress { width: 100%; height: 6px; accent-color: var(--ink); }
 form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 form label { font-size: 14px; color: var(--soft); }
-form .bar { grid-column: 1 / -1; }
-form input { margin-top: 4px; }
+form label { align-self: end; }
+form .wide, form .bar { grid-column: 1 / -1; }
+form input, form select { margin-top: 4px; }
 
 .chart figcaption { font-size: 14px; color: var(--soft); min-height: 1.5em; }
 .chart svg { width: 100%; height: auto; display: block; touch-action: pan-y; }
@@ -135,6 +143,12 @@ form input { margin-top: 4px; }
 .chart .line { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; }
 .chart .marker { stroke: var(--soft); }
 .chart .dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.chart .dots { fill: none; stroke-width: 2.6; stroke-linecap: round; opacity: 0.75; }
+.chart .ring { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.chart .pickable { cursor: pointer; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.legend > span { display: flex; align-items: center; gap: 6px; }
+.readout-line { min-height: 1.5em; }
 .readout { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* Time */

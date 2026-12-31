@@ -1,4 +1,6 @@
 import createModule, {
+  type BreakupRequest,
+  type BreakupResult as BreakupOutcome,
   type Conjunction,
   type Engine as WasmEngine,
   type MainModule,
@@ -6,7 +8,22 @@ import createModule, {
   type PassInfo,
 } from '../wasm/perigee.mjs';
 
-export type { Conjunction, ObjectState, PassInfo };
+export type { BreakupOutcome, Conjunction, ObjectState, PassInfo };
+
+/** Everything that decides how a simulated break-up turns out. */
+export type BreakupPlan = Omit<BreakupRequest, 'cause'> & { cause: 'explosion' | 'junk' | 'collision' };
+
+/** One piece of simulated debris. */
+export interface Piece {
+  sizeM: number;
+  massKg: number;
+  /** How fast it was thrown out, m/s. */
+  kick: number;
+  perigeeKm: number;
+  apogeeKm: number;
+  periodMinutes: number;
+}
+const PIECE_FIELDS = 6;
 
 /** What the engine knows about one object. `index` is its place in the catalogue. */
 export interface SpaceObject {
@@ -38,6 +55,7 @@ export class Engine {
   private constructor(
     private readonly module: MainModule,
     private readonly native: WasmEngine,
+    /** Number of catalogue objects. Any debris comes after them. */
     readonly size: number,
   ) {}
 
@@ -50,13 +68,40 @@ export class Engine {
   }
 
   objects(): SpaceObject[] {
-    return Array.from({ length: this.size }, (_, index) => {
-      const info = this.native.info(index);
-      return { ...info, index, name: String(info.name), designator: String(info.designator) };
+    return Array.from({ length: this.size }, (_, index) => this.object(index));
+  }
+
+  object(index: number): SpaceObject {
+    const info = this.native.info(index);
+    return { ...info, index, name: String(info.name), designator: String(info.designator) };
+  }
+
+  /** Adds simulated debris, with indices that follow on from the catalogue. */
+  breakUp(plan: BreakupPlan): BreakupOutcome {
+    return this.native.breakUp(plan);
+  }
+
+  clearBreakup(): void {
+    this.native.clearBreakup();
+  }
+
+  pieces(): Piece[] {
+    const values = this.native.pieces() as Float32Array;
+    return Array.from({ length: values.length / PIECE_FIELDS }, (_, i) => {
+      const [sizeM, massKg, kick, perigeeKm, apogeeKm, periodMinutes] = values.subarray(i * PIECE_FIELDS);
+      return { sizeM, massKg, kick, perigeeKm, apogeeKm, periodMinutes };
     });
   }
 
-  /** x y z vx vy vz for every object, in km and km/s. Zero where unknown. */
+  /** Years until each piece of debris comes down, or infinity. */
+  lifetimes(maxYears: number): number[] {
+    return Array.from(this.native.lifetimes(maxYears) as Float64Array);
+  }
+
+  /**
+   * x y z vx vy vz for the catalogue and then any debris, in km and km/s. Zero
+   * where unknown.
+   */
   propagate(time: number): Float32Array<ArrayBuffer> {
     return new Float32Array(this.native.propagate(time) as Float32Array);
   }
@@ -97,6 +142,14 @@ export class Engine {
 
   screenAll(start: number, seconds: number, km: number): Conjunction[] {
     const list = this.native.screenAll(start, seconds, km);
+    const found = [...list];
+    list.delete();
+    return found;
+  }
+
+  /** Close approaches between the debris and the catalogue. */
+  screenDebris(start: number, seconds: number, km: number): Conjunction[] {
+    const list = this.native.screenDebris(start, seconds, km);
     const found = [...list];
     list.delete();
     return found;

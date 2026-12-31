@@ -4,7 +4,10 @@ import type { Conjunction, SpaceObject } from '../engine/engine';
 import { distance, latLon, localTime, odds, relative, utcTime } from '../format';
 import { fleetOf } from '../groups';
 import { isValidSite } from '../settings';
+import { type Simulation, SURVIVAL_YEARS } from '../simulation';
 import { approachList } from './approach-list';
+import { breakupPanel, SIMULATION_NOTE } from './breakup-panel';
+import { pieceFacts } from './debris-charts';
 import { byId, el, facts } from './dom';
 import { passList } from './pass-list';
 import { separationChart } from './separation-chart';
@@ -18,9 +21,16 @@ const CHART_HALF_SPAN = 60;
 const ACCURACY_NOTE =
   'Public orbit data is only good to about a kilometre at best, and gets worse with age, so treat these as things to look at, not as warnings to act on.';
 
+function lifeText(years: number): string {
+  if (years === Infinity) return `Stays up for more than ${SURVIVAL_YEARS} years.`;
+  if (years * 365.25 < 1) return 'Falls into the atmosphere within a day.';
+  if (years < 1) return `Comes down after about ${Math.round(years * 365.25)} days.`;
+  return `Comes down after about ${Math.round(years)} year${Math.round(years) === 1 ? '' : 's'}.`;
+}
+
 /**
- * The panel on the right. It shows one of three views: the closest approaches
- * of the day, one object, or one close approach.
+ * The panel on the right. It shows the closest approaches of the day, one
+ * object, one close approach, or a simulated break-up.
  */
 export class RightPanel {
   private readonly root = byId('right');
@@ -77,6 +87,7 @@ export class RightPanel {
     };
 
     const signal = this.show(
+      this.breakupIdeas(),
       el('section', {},
         el('h2', {}, 'Closest approaches coming up'),
         status,
@@ -109,6 +120,51 @@ export class RightPanel {
     draw();
   }
 
+  /** Good targets to try the break-up simulator on. */
+  private breakupIdeas(): Node {
+    const { app } = this;
+    // Old Soviet rocket stages are what experts worry about most: 9 tonnes
+    // each, dead, and in a crowded orbit where debris lasts for centuries.
+    const rocket = app.objects.find((o) => o.name.startsWith('SL-16 R/B') && o.perigeeKm > 800 && o.apogeeKm < 900);
+    const starlink = app.objects.find((o) => o.name.startsWith('STARLINK') && o.perigeeKm > 450);
+    const idea = (label: string, object: SpaceObject | undefined): HTMLElement | undefined =>
+      object && el('button', { type: 'button', onclick: () => app.breakUpNow(object.index) }, label);
+    return el('section', {},
+      el('h2', {}, 'Break something up'),
+      el('p', { class: 'note' }, 'See where the debris would go and which satellites it would threaten. Choose any satellite on the globe, or try one of these.'),
+      el('div', { class: 'bar' }, idea('A 9-tonne dead rocket', rocket), idea('A Starlink satellite', starlink)));
+  }
+
+  showBreakup(simulation: Simulation): void {
+    let signal: AbortSignal | undefined;
+    const { content, tick } = breakupPanel(this.app, simulation, () => signal!);
+    signal = this.show(...content);
+    this.tick = tick;
+    tick();
+  }
+
+  showPiece(object: SpaceObject, simulation: Simulation): void {
+    const { app } = this;
+    const piece = simulation.pieces[object.index - app.objects.length];
+    const follow = el('button', { type: 'button', onclick: () => app.toggleFollow() });
+    const life = el('p', { class: 'note' });
+    const signal = this.show(
+      el('section', {},
+        el('div', { class: 'head' },
+          el('h2', {}, object.name),
+          el('button', { type: 'button', onclick: () => app.clearSelection() }, 'Back')),
+        el('div', { class: 'bar' }, follow),
+        facts(...pieceFacts(piece)),
+        life,
+        el('p', { class: 'note' }, SIMULATION_NOTE)),
+    );
+    void simulation.lifetimes.then((years) => {
+      if (!signal.aborted) life.textContent = lifeText(years[object.index - app.objects.length]);
+    }).catch(() => {});
+    this.tick = () => (follow.textContent = app.scene.isFollowing ? 'Stop following' : 'Follow');
+    this.tick(app.clock.now);
+  }
+
   showObject(object: SpaceObject): void {
     const { app } = this;
     const live = { place: el('span'), altitude: el('span'), speed: el('span'), light: el('span') };
@@ -131,7 +187,8 @@ export class RightPanel {
             el('h2', {}, object.name),
             el('p', { class: 'note' }, `Catalogue number ${object.catalogNumber}, launch ${object.designator || 'unknown'}`)),
           el('button', { type: 'button', onclick: () => app.clearSelection() }, 'Close')),
-        el('div', { class: 'bar' }, follow, watch),
+        el('div', { class: 'bar' }, follow, watch,
+          el('button', { type: 'button', onclick: () => app.breakUpNow(object.index) }, 'Break it up')),
         facts(
           ['Above', live.place], ['Altitude', live.altitude], ['Speed', live.speed], ['Light', live.light],
           ['Orbit height', `${Math.round(object.perigeeKm).toLocaleString('en-GB')} to ${Math.round(object.apogeeKm).toLocaleString('en-GB')} km`],
@@ -258,7 +315,8 @@ export class RightPanel {
 
   showConjunction(c: Conjunction): void {
     const { app } = this;
-    const [a, b] = [app.objects[c.first], app.objects[c.second]];
+    const [a, b] = [app.objectAt(c.first), app.objectAt(c.second)];
+    const simulated = c.second >= app.objects.length;
     const separation = app.engine.separation(c.first, c.second, c.time - CHART_HALF_SPAN, 0.5, CHART_HALF_SPAN * 4 + 1);
     const chart = separationChart(separation, CHART_HALF_SPAN);
     const when = el('p');
@@ -273,7 +331,9 @@ export class RightPanel {
           el('button', { type: 'button', onclick: () => app.clearSelection() }, 'Close')),
         el('div', {}, el('p', { class: 'figure' }, distance(c.missKm)), when),
         el('div', { class: 'bar' },
-          el('button', { type: 'button', onclick: () => app.watchConjunction(c) }, 'Watch it happen')),
+          el('button', { type: 'button', onclick: () => app.watchConjunction(c) }, 'Watch it happen'),
+          !simulated && !c.coMoving &&
+            el('button', { type: 'button', onclick: () => app.collide(c) }, 'What if they hit?')),
         chart.element,
         facts(
           ['Closest at', localTime(c.time)],
@@ -283,6 +343,7 @@ export class RightPanel {
             : `${(c.relativeSpeed * 1000).toFixed(1)} m/s`],
           ['Collision chance', c.coMoving ? 'flying together' : `at most ${odds(probability)}`],
         ),
+        simulated && el('p', { class: 'note' }, SIMULATION_NOTE),
         el('p', { class: 'note' },
           'The collision chance is the worst case over every possible position error, for objects 20 m across together. ',
           ACCURACY_NOTE)),
