@@ -11,10 +11,14 @@ endif()
 option(PERIGEE_SANITIZE "Build with address and undefined-behaviour sanitizers" OFF)
 
 add_library(perigee_core STATIC
+  src/breakup.cpp
   src/conjunction.cpp
+  src/debris.cpp
+  src/drag.cpp
   src/elements.cpp
   src/frames.cpp
   src/hermite.cpp
+  src/orbit_fit.cpp
   src/passes.cpp
   src/sgp4.cpp
   src/sun.cpp
@@ -58,6 +62,7 @@ FetchContent_MakeAvailable(doctest)
 enable_testing()
 add_executable(perigee_tests
   tests/main.cpp
+  tests/test_breakup.cpp
   tests/test_conjunction.cpp
   tests/test_elements.cpp
   tests/test_frames.cpp

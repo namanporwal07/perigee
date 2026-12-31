@@ -619,6 +619,7 @@ double Sgp4::max_speed() const noexcept {
 }
 
 std::optional<StateVector> Sgp4::at(UnixTime t) const noexcept {
+    if (t >= end_) return std::nullopt;
     StateVector state;
     if (propagate((t - epoch_) / 60.0, state) != Sgp4Error::kNone) return std::nullopt;
     return state;

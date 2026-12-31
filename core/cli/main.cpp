@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -14,6 +15,8 @@
 
 #include "perigee/conjunction.hpp"
 #include "perigee/constants.hpp"
+#include "perigee/debris.hpp"
+#include "perigee/drag.hpp"
 #include "perigee/passes.hpp"
 #include "perigee/synthetic.hpp"
 
@@ -28,6 +31,8 @@ constexpr const char* kUsage = R"(perigee - satellite orbit prediction and close
                  [--hours 48] [--min-elevation 10]
   perigee screen <catalog> [--sat ID] [--at TIME] [--hours 24] [--km 5]
                  [--threads N] [--top 20] [--json FILE] [--json-limit 3000]
+  perigee breakup <catalog> --sat ID [--mass 1000] [--junk KG | --with ID --with-mass 1000]
+                 [--at TIME] [--hours 24] [--km 5] [--seed 1] [--top 20]
   perigee bench  [--objects 30000] [--hours 1]
   perigee synth  [--objects 1000]
 
@@ -281,6 +286,78 @@ int bench(const Options& options) {
     return 0;
 }
 
+bool is_rocket_body(const MeanElements& e) { return e.name.find("R/B") != std::string::npos; }
+
+/// Blows up a satellite, or hits it with something, and lists what the debris
+/// threatens.
+int breakup(const Options& options) {
+    const auto catalog = Catalog::load(options.catalog_path());
+    BreakupSpec spec;
+    spec.time = options.time("at");
+    spec.target = catalog.find(static_cast<int>(options.number("sat")));
+    spec.target_mass_kg = options.number("mass", 1000.0);
+    spec.target_is_rocket_body = is_rocket_body(catalog.elements[spec.target]);
+    spec.seed = static_cast<std::uint32_t>(options.number("seed", 1.0));
+    if (options.has("with")) {
+        spec.cause = BreakupCause::kCollision;
+        spec.other = catalog.find(static_cast<int>(options.number("with")));
+        spec.other_mass_kg = options.number("with-mass", 1000.0);
+        spec.other_is_rocket_body = is_rocket_body(catalog.elements[spec.other]);
+    } else if (options.has("junk")) {
+        spec.cause = BreakupCause::kJunkImpact;
+        spec.other_mass_kg = options.number("junk");
+    }
+    const auto result = simulate_breakup(catalog.satellites, spec);
+    if (!result) throw std::runtime_error("the satellite has no position at that time");
+
+    std::vector<Sgp4> objects = catalog.satellites;
+    if (result->target_destroyed) objects[spec.target].set_end(spec.time);
+    if (result->other_destroyed && options.has("with")) objects[spec.other].set_end(spec.time);
+    std::vector<double> years;
+    for (const auto& [fragment, orbit, entry] : result->pieces) {
+        objects.emplace_back(orbit).set_end(entry);
+        const auto end = std::isfinite(entry) ? entry
+                                              : decay_time(orbit.perigee_altitude_km(), orbit.apogee_altitude_km(),
+                                                           fragment.area_m2 / fragment.mass_kg, spec.time, 25.0);
+        if (end) years.push_back((*end - spec.time) / (365.25 * kSecondsPerDay));
+    }
+
+    std::printf("%s breaks up at %s\n", catalog.elements[spec.target].name.c_str(), format_iso8601(spec.time).c_str());
+    if (result->relative_speed > 0.0) {
+        std::printf("impact at %.1f km/s, %.0f J/g: the satellite is %s\n", result->relative_speed, result->energy,
+                    result->target_destroyed ? "destroyed" : "damaged but survives");
+    }
+    std::printf("%zu pieces over %.0f cm, about %.0f over 1 cm\n", result->pieces.size(), result->min_size_m * 100.0,
+                result->count_over_1cm);
+    std::printf("still in orbit after");
+    for (const double limit : {1.0, 5.0, 25.0}) {
+        const auto down = std::count_if(years.begin(), years.end(), [&](double y) { return y < limit; });
+        std::printf("%s %.0f year%s: %.0f%%", limit > 1.0 ? "," : "", limit, limit > 1.0 ? "s" : "",
+                    100.0 * (1.0 - static_cast<double>(down) / std::max<double>(1.0, result->pieces.size())));
+    }
+
+    const double hours = options.number("hours", 24.0), threshold = options.number("km", 5.0);
+    constexpr double kDelay = 10.0;  // skips the moment of the break-up itself
+    const auto found =
+        screen_groups(objects, catalog.satellites.size(), {spec.time + kDelay, hours * 3600.0}, threshold);
+    std::map<std::uint32_t, std::pair<int, double>> threatened;  // approaches and the closest
+    for (const auto& c : found) {
+        const auto it = threatened.try_emplace(c.first, 0, threshold).first;
+        ++it->second.first;
+        it->second.second = std::min(it->second.second, c.miss_km);
+    }
+    std::printf("\n\n%zu approaches under %g km to %zu objects in %g h\n\n", found.size(), threshold, threatened.size(),
+                hours);
+    std::vector<std::pair<std::uint32_t, std::pair<int, double>>> ranked(threatened.begin(), threatened.end());
+    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+    ranked.resize(std::min(ranked.size(), static_cast<std::size_t>(options.number("top", 20.0))));
+    std::printf("%10s  %10s  object\n", "approaches", "closest km");
+    for (const auto& [index, summary] : ranked) {
+        std::printf("%10d  %10.3f  %s\n", summary.first, summary.second, catalog.elements[index].name.c_str());
+    }
+    return 0;
+}
+
 int run(int argc, char** argv) {
     const std::string command = argc > 1 ? argv[1] : "help";
     if (command == "help" || command == "--help" || command == "-h") {
@@ -291,6 +368,7 @@ int run(int argc, char** argv) {
     if (command == "track") return track(options);
     if (command == "passes") return passes(options);
     if (command == "screen") return screen(options);
+    if (command == "breakup") return breakup(options);
     if (command == "bench") return bench(options);
     if (command == "synth") {
         std::cout << to_omm_csv(make_synthetic_catalog(static_cast<std::size_t>(options.number("objects", 1000.0)),

@@ -41,6 +41,11 @@ std::vector<Conjunction> screen_all(std::span<const Sgp4> catalog, TimeWindow wi
 std::vector<Conjunction> screen_all_parallel(std::span<const Sgp4> catalog, TimeWindow window, double threshold_km,
                                              unsigned threads = 0);
 
+/// Checks only pairs with one object before index `split` and the other after
+/// it, such as a catalogue followed by a cloud of new debris.
+std::vector<Conjunction> screen_groups(std::span<const Sgp4> objects, std::size_t split, TimeWindow window,
+                                       double threshold_km);
+
 /// Checks one object against the rest. Far faster than screen_all per hour of
 /// window, because when two objects are a long way apart it can jump ahead to
 /// the earliest time that they could possibly meet.

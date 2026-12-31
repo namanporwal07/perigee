@@ -1,24 +1,13 @@
 #include "perigee/synthetic.hpp"
 
 #include <cmath>
-#include <random>
 
 #include "perigee/constants.hpp"
+#include "perigee/random.hpp"
 
 namespace perigee {
 
 namespace {
-
-/// The standard distributions differ between compilers, so numbers are drawn
-/// straight from the generator to give the same catalogue everywhere.
-class Random {
-public:
-    explicit Random(std::uint32_t seed) : engine_(seed) {}
-    double uniform(double lo, double hi) { return lo + (hi - lo) * (engine_() / 4294967296.0); }
-
-private:
-    std::mt19937 engine_;
-};
 
 struct Shape {
     double perigee_km, apogee_km, inclination_deg;

@@ -5,12 +5,16 @@
 #include <emscripten/val.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "perigee/conjunction.hpp"
 #include "perigee/constants.hpp"
+#include "perigee/debris.hpp"
+#include "perigee/drag.hpp"
 #include "perigee/frames.hpp"
 #include "perigee/passes.hpp"
 #include "perigee/sun.hpp"
@@ -49,6 +53,32 @@ struct PassInfo {
     bool visible;
 };
 
+struct BreakupRequest {
+    std::string cause;  // "explosion", "junk" or "collision"
+    double time;
+    unsigned target;
+    double targetMass;
+    bool targetIsRocket;
+    unsigned other;
+    double otherMass;
+    bool otherIsRocket;
+    unsigned seed;
+};
+
+struct BreakupResult {
+    bool ok;
+    unsigned pieces;
+    unsigned fromTarget;  // these come first
+    double minSize;
+    double countOver1cm;
+    double relativeSpeed;
+    double energy;
+    bool targetDestroyed;
+    bool otherDestroyed;
+};
+
+/// The engine holds the catalogue, followed by the debris of a simulated
+/// break-up if there is one. Everything that takes an index accepts both.
 class Engine {
 public:
     /// Replaces the catalogue. Returns the number of objects loaded.
@@ -56,7 +86,9 @@ public:
         elements_ = parse_catalog(text);
         satellites_ = std::vector<Sgp4>(elements_.begin(), elements_.end());
         states_.assign(elements_.size() * 6, 0.0F);
-        return static_cast<unsigned>(elements_.size());
+        catalog_size_ = elements_.size();
+        pieces_.clear();
+        return static_cast<unsigned>(catalog_size_);
     }
 
     ObjectInfo info(unsigned i) const {
@@ -135,14 +167,106 @@ public:
     }
 
     std::vector<Conjunction> screenOne(unsigned i, double start, double seconds, double km) const {
-        return screen_one(satellites_, i, {start, seconds}, km);
+        return screen_one(catalog(), i, {start, seconds}, km);
     }
 
     std::vector<Conjunction> screenAll(double start, double seconds, double km) const {
-        return screen_all(satellites_, {start, seconds}, km);
+        return screen_all(catalog(), {start, seconds}, km);
+    }
+
+    /// Breaks up a satellite and adds the debris after the catalogue, replacing
+    /// any earlier break-up. The catalogue itself does not change, and running
+    /// the debris backwards to before the break-up is meaningless.
+    BreakupResult breakUp(const BreakupRequest& r) {
+        clearBreakup();
+        BreakupSpec spec;
+        spec.cause = r.cause == "collision" ? BreakupCause::kCollision
+                     : r.cause == "junk"    ? BreakupCause::kJunkImpact
+                                            : BreakupCause::kExplosion;
+        spec.time = r.time;
+        spec.target = r.target;
+        spec.target_mass_kg = r.targetMass;
+        spec.target_is_rocket_body = r.targetIsRocket;
+        spec.other = r.other;
+        spec.other_mass_kg = r.otherMass;
+        spec.other_is_rocket_body = r.otherIsRocket;
+        spec.seed = r.seed;
+        auto result = simulate_breakup(satellites_, spec);
+        if (!result) return {};
+
+        pieces_ = std::move(result->pieces);
+        std::ranges::stable_sort(pieces_, {}, [](const DebrisPiece& p) { return p.fragment.parent; });
+        breakup_time_ = spec.time;
+        destroyed_.clear();
+        if (result->target_destroyed) destroyed_.push_back(spec.target);
+        if (result->other_destroyed && spec.cause == BreakupCause::kCollision) destroyed_.push_back(spec.other);
+        for (const DebrisPiece& p : pieces_) {
+            elements_.push_back(p.orbit);
+            satellites_.emplace_back(p.orbit).set_end(p.entry);
+        }
+        states_.assign(elements_.size() * 6, 0.0F);
+        const auto from_target = std::ranges::count(pieces_, 0, [](const DebrisPiece& p) { return p.fragment.parent; });
+        return {true,
+                static_cast<unsigned>(pieces_.size()),
+                static_cast<unsigned>(from_target),
+                result->min_size_m,
+                result->count_over_1cm,
+                result->relative_speed,
+                result->energy,
+                result->target_destroyed,
+                result->other_destroyed};
+    }
+
+    void clearBreakup() {
+        elements_.resize(catalog_size_);
+        satellites_.erase(satellites_.begin() + static_cast<std::ptrdiff_t>(catalog_size_), satellites_.end());
+        states_.assign(catalog_size_ * 6, 0.0F);
+        pieces_.clear();
+    }
+
+    /// Size (m), mass (kg), kick (m/s), perigee and apogee (km) and period
+    /// (minutes) of every piece.
+    val pieces() {
+        path_.clear();
+        for (const auto& [f, orbit, entry] : pieces_) {
+            for (const double x : {f.size_m, f.mass_kg, norm(f.kick) * 1000.0, orbit.perigee_altitude_km(),
+                                   orbit.apogee_altitude_km(), orbit.period_minutes()}) {
+                path_.push_back(static_cast<float>(x));
+            }
+        }
+        return val(typed_memory_view(path_.size(), path_.data()));
+    }
+
+    /// Years until each piece comes down, or infinity if that takes more than
+    /// `max_years`. Slow, so meant for a worker.
+    val lifetimes(double max_years) {
+        distances_.clear();
+        for (const auto& [f, orbit, entry] : pieces_) {
+            const auto end = std::isfinite(entry)
+                                 ? entry
+                                 : decay_time(orbit.perigee_altitude_km(), orbit.apogee_altitude_km(),
+                                              f.area_m2 / f.mass_kg, breakup_time_, max_years);
+            distances_.push_back(end ? (*end - breakup_time_) / (365.25 * kSecondsPerDay)
+                                     : std::numeric_limits<double>::infinity());
+        }
+        return val(typed_memory_view(distances_.size(), distances_.data()));
+    }
+
+    /// Approaches between the debris and the satellites that are left.
+    std::vector<Conjunction> screenDebris(double start, double seconds, double km) {
+        for (const unsigned i : destroyed_) satellites_[i].set_end(breakup_time_);
+        auto found = screen_groups(satellites_, catalog_size_, {start, seconds}, km);
+        for (const unsigned i : destroyed_) satellites_[i].set_end(std::numeric_limits<double>::infinity());
+        return found;
     }
 
 private:
+    std::span<const Sgp4> catalog() const { return std::span(satellites_).first(catalog_size_); }
+
+    std::size_t catalog_size_ = 0;
+    std::vector<DebrisPiece> pieces_;
+    std::vector<unsigned> destroyed_;  // catalogue indices
+    UnixTime breakup_time_ = 0.0;
     std::vector<MeanElements> elements_;
     std::vector<Sgp4> satellites_;
     std::vector<float> states_;
@@ -198,6 +322,26 @@ EMSCRIPTEN_BINDINGS(perigee) {
         .field("relativeSpeed", &Conjunction::relative_speed)
         .field("coMoving", &Conjunction::co_moving);
     value_object<Direction>("Direction").field("x", &Direction::x).field("y", &Direction::y).field("z", &Direction::z);
+    value_object<BreakupRequest>("BreakupRequest")
+        .field("cause", &BreakupRequest::cause)
+        .field("time", &BreakupRequest::time)
+        .field("target", &BreakupRequest::target)
+        .field("targetMass", &BreakupRequest::targetMass)
+        .field("targetIsRocket", &BreakupRequest::targetIsRocket)
+        .field("other", &BreakupRequest::other)
+        .field("otherMass", &BreakupRequest::otherMass)
+        .field("otherIsRocket", &BreakupRequest::otherIsRocket)
+        .field("seed", &BreakupRequest::seed);
+    value_object<BreakupResult>("BreakupResult")
+        .field("ok", &BreakupResult::ok)
+        .field("pieces", &BreakupResult::pieces)
+        .field("fromTarget", &BreakupResult::fromTarget)
+        .field("minSize", &BreakupResult::minSize)
+        .field("countOver1cm", &BreakupResult::countOver1cm)
+        .field("relativeSpeed", &BreakupResult::relativeSpeed)
+        .field("energy", &BreakupResult::energy)
+        .field("targetDestroyed", &BreakupResult::targetDestroyed)
+        .field("otherDestroyed", &BreakupResult::otherDestroyed);
     register_vector<PassInfo>("PassList");
     register_vector<Conjunction>("ConjunctionList");
     class_<Engine>("Engine")
@@ -210,7 +354,12 @@ EMSCRIPTEN_BINDINGS(perigee) {
         .function("separation", &Engine::separation)
         .function("passes", &Engine::passes)
         .function("screenOne", &Engine::screenOne)
-        .function("screenAll", &Engine::screenAll);
+        .function("screenAll", &Engine::screenAll)
+        .function("breakUp", &Engine::breakUp)
+        .function("clearBreakup", &Engine::clearBreakup)
+        .function("pieces", &Engine::pieces)
+        .function("lifetimes", &Engine::lifetimes)
+        .function("screenDebris", &Engine::screenDebris);
     function("sunDirection", &sun_direction);
     function("greenwichAngle", &gmst);
     function("maxCollisionProbability", &max_collision_probability);

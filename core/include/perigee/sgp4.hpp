@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <optional>
 
 #include "perigee/elements.hpp"
@@ -37,6 +38,10 @@ public:
 
     /// State at an absolute time, or nullopt if the model breaks down there.
     std::optional<StateVector> at(UnixTime t) const noexcept;
+
+    /// Makes at() return nullopt from this moment on, for objects that are
+    /// destroyed part way through a simulation.
+    void set_end(UnixTime t) noexcept { end_ = t; }
 
     UnixTime epoch() const noexcept { return epoch_; }
     /// Upper bound on speed (km/s) for predictions up to a few weeks from the
@@ -109,6 +114,7 @@ private:
     void apply_deep_space_periodics(double t, Working& w) const noexcept;
 
     UnixTime epoch_;
+    UnixTime end_ = std::numeric_limits<double>::infinity();
 
     // Elements at epoch, with the mean motion converted to Brouwer's definition.
     double ecco_, inclo_, nodeo_, argpo_, mo_, bstar_;

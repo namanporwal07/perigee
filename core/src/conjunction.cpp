@@ -158,6 +158,7 @@ public:
 
     void add(std::uint32_t id, float x, float y, float z) { entries_.push_back({0, x, y, z, id}); }
 
+    /// Visits every pair of points in the grid.
     template <typename Visit>
     void for_each_close_pair(double cube_size, Visit&& visit) {
         sort_into_buckets(cube_size);
@@ -198,6 +199,42 @@ public:
         }
     }
 
+    /// Visits the points in the grid that are close to one that is not in it.
+    /// Call sort_into_buckets first.
+    template <typename Visit>
+    void for_each_near(float x, float y, float z, double cube_size, Visit&& visit) const {
+        const auto limit_sq = static_cast<float>(cube_size * cube_size);
+        const std::uint64_t own = cube_of(x, y, z, 1.0 / cube_size);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const std::uint64_t cube = own + pack(dx, dy, dz);
+                    const std::size_t bucket = bucket_of(cube);
+                    for (std::size_t k = bucket_start_[bucket]; k < bucket_start_[bucket + 1]; ++k) {
+                        const Entry& e = sorted_[k];
+                        const float ex = e.x - x, ey = e.y - y, ez = e.z - z;
+                        if (e.cube == cube && ex * ex + ey * ey + ez * ez < limit_sq) visit(e.id);
+                    }
+                }
+            }
+        }
+    }
+
+    void sort_into_buckets(double cube_size) {
+        const double inverse = 1.0 / cube_size;
+        std::fill(bucket_start_.begin(), bucket_start_.end(), 0U);
+        for (Entry& e : entries_) {
+            e.cube = cube_of(e.x, e.y, e.z, inverse);
+            ++bucket_start_[bucket_of(e.cube)];
+        }
+        // Counting sort: running totals give each bucket's end, and filling
+        // backwards leaves them pointing at each bucket's start.
+        std::uint32_t total = 0;
+        for (auto& count : bucket_start_) count = total += count;
+        sorted_.resize(entries_.size());
+        for (const Entry& e : entries_) sorted_[--bucket_start_[bucket_of(e.cube)]] = e;
+    }
+
 private:
     struct Entry {
         std::uint64_t cube;
@@ -215,22 +252,12 @@ private:
         return static_cast<std::size_t>((cube * 0x9E3779B97F4A7C15ULL) >> shift_);
     }
 
-    void sort_into_buckets(double cube_size) {
+    static std::uint64_t cube_of(float x, float y, float z, double inverse_size) {
         constexpr std::int64_t kOffset = 1 << 20;  // keeps coordinates positive
-        const double inverse = 1.0 / cube_size;
-        const auto coordinate = [&](float v) { return static_cast<std::int64_t>(std::floor(v * inverse)) + kOffset; };
-
-        std::fill(bucket_start_.begin(), bucket_start_.end(), 0U);
-        for (Entry& e : entries_) {
-            e.cube = pack(coordinate(e.x), coordinate(e.y), coordinate(e.z));
-            ++bucket_start_[bucket_of(e.cube)];
-        }
-        // Counting sort: running totals give each bucket's end, and filling
-        // backwards leaves them pointing at each bucket's start.
-        std::uint32_t total = 0;
-        for (auto& count : bucket_start_) count = total += count;
-        sorted_.resize(entries_.size());
-        for (const Entry& e : entries_) sorted_[--bucket_start_[bucket_of(e.cube)]] = e;
+        const auto coordinate = [&](float v) {
+            return static_cast<std::int64_t>(std::floor(v * inverse_size)) + kOffset;
+        };
+        return pack(coordinate(x), coordinate(y), coordinate(z));
     }
 
     std::size_t bucket_count_;
@@ -256,13 +283,17 @@ private:
     std::unordered_map<std::uint64_t, Conjunction> closest_;
 };
 
-}  // namespace
+using Positions = std::array<std::vector<float>, 3>;
 
-std::vector<Conjunction> screen_all(std::span<const Sgp4> catalog, TimeWindow window, double threshold_km) {
+/// Steps through the window looking for approaches. At each step
+/// `for_each_close_pair(positions, valid, cube_size, visit)` must visit every
+/// pair of interest that is closer than `cube_size`.
+template <typename ForEachClosePair>
+std::vector<Conjunction> screen_steps(std::span<const Sgp4> catalog, TimeWindow window, double threshold_km,
+                                      ForEachClosePair&& for_each_close_pair) {
     const std::size_t n = catalog.size();
     SegmentStates states(catalog);
-    SpatialGrid grid(n);
-    std::array<std::vector<float>, 3> position;
+    Positions position;
     for (auto& axis : position) axis.resize(n);
 
     std::vector<Conjunction> found;
@@ -287,12 +318,8 @@ std::vector<Conjunction> screen_all(std::span<const Sgp4> catalog, TimeWindow wi
             const auto velocity_weights = HermiteWeights::velocity(offset / kSegment, kSegment);
             for (int axis = 0; axis < 3; ++axis) states.interpolate(axis, position_weights, position[axis]);
 
-            grid.clear();
-            for (std::uint32_t i = 0; i < n; ++i) {
-                if (states.valid(i)) grid.add(i, position[0][i], position[1][i], position[2][i]);
-            }
-
-            grid.for_each_close_pair(cube_size, [&](std::uint32_t i, std::uint32_t j) {
+            const auto valid = [&](std::uint32_t i) { return states.valid(i); };
+            for_each_close_pair(position, valid, cube_size, [&](std::uint32_t i, std::uint32_t j) {
                 if (i > j) std::swap(i, j);
                 const auto at = [&](std::uint32_t k) { return Vec3{position[0][k], position[1][k], position[2][k]}; };
                 const Vec3 separation = at(j) - at(i);
@@ -318,6 +345,38 @@ std::vector<Conjunction> screen_all(std::span<const Sgp4> catalog, TimeWindow wi
     std::erase_if(found, [&](const Conjunction& c) { return c.time < window.start || c.time >= window.end(); });
     co_moving.append_to(found);
     return merge_conjunctions(std::move(found));
+}
+
+}  // namespace
+
+std::vector<Conjunction> screen_all(std::span<const Sgp4> catalog, TimeWindow window, double threshold_km) {
+    SpatialGrid grid(catalog.size());
+    return screen_steps(catalog, window, threshold_km,
+                        [&](const Positions& p, const auto& valid, double cube_size, const auto& visit) {
+                            grid.clear();
+                            for (std::uint32_t i = 0; i < catalog.size(); ++i) {
+                                if (valid(i)) grid.add(i, p[0][i], p[1][i], p[2][i]);
+                            }
+                            grid.for_each_close_pair(cube_size, visit);
+                        });
+}
+
+std::vector<Conjunction> screen_groups(std::span<const Sgp4> objects, std::size_t split, TimeWindow window,
+                                       double threshold_km) {
+    SpatialGrid grid(split);
+    return screen_steps(objects, window, threshold_km,
+                        [&](const Positions& p, const auto& valid, double cube_size, const auto& visit) {
+                            grid.clear();
+                            for (std::uint32_t i = 0; i < split; ++i) {
+                                if (valid(i)) grid.add(i, p[0][i], p[1][i], p[2][i]);
+                            }
+                            grid.sort_into_buckets(cube_size);
+                            for (auto i = static_cast<std::uint32_t>(split); i < objects.size(); ++i) {
+                                if (!valid(i)) continue;
+                                grid.for_each_near(p[0][i], p[1][i], p[2][i], cube_size,
+                                                   [&](std::uint32_t other) { visit(other, i); });
+                            }
+                        });
 }
 
 std::vector<Conjunction> screen_one(std::span<const Sgp4> catalog, std::uint32_t primary, TimeWindow window,
